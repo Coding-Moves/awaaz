@@ -48,6 +48,8 @@ Open [http://localhost:3000](http://localhost:3000). Before opening a pull reque
 npm run typecheck && npm run lint && npm run build
 ```
 
+For supported files, voice choices, privacy, troubleshooting, and first-use steps, read the [Awaaz guide](docs/USING_AWAAZ.md).
+
 ## Project structure
 
 ```text
