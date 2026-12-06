@@ -1,5 +1,6 @@
 // Awaaz TTS worker — runs the Kokoro model off the main thread so the page never freezes.
 import { KokoroTTS } from "/vendor/kokoro.web.js";
+import { nextProgressPercent } from "/vendor/tts-metrics.mjs";
 
 const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
 
@@ -9,6 +10,8 @@ let device = "wasm";
 let dtype = "q8";
 let initLogged = false;
 const files = new Map();
+let lastProgressPercent = -1;
+let initTimings = { modelLoadMs: 0, warmupMs: 0 };
 
 function reportProgress(event) {
   if (event.status !== "progress" && event.status !== "done") return;
@@ -20,17 +23,25 @@ function reportProgress(event) {
   let l = 0;
   let t = 0;
   for (const f of files.values()) { l += f.loaded; t += f.total; }
+  const percent = nextProgressPercent(l, t, lastProgressPercent);
+  if (percent === null) return;
+  lastProgressPercent = percent;
   self.postMessage({ type: "progress", loaded: l, total: t });
 }
 
 async function loadRuntime(runtimeDevice, runtimeDtype) {
+  self.postMessage({ type: "phase", phase: "loading" });
+  const loadStartedAt = performance.now();
   const model = await KokoroTTS.from_pretrained(MODEL_ID, {
     dtype: runtimeDtype,
     device: runtimeDevice,
     progress_callback: reportProgress,
   });
+  const modelLoadMs = performance.now() - loadStartedAt;
+  self.postMessage({ type: "phase", phase: "warmup" });
+  const warmupStartedAt = performance.now();
   await model.generate("Hi.", { voice: "af_heart" });
-  return model;
+  return { model, modelLoadMs, warmupMs: performance.now() - warmupStartedAt };
 }
 
 async function init() {
@@ -53,13 +64,17 @@ async function init() {
       dtype = adapter ? "fp32" : "q8";
 
       try {
-        return await loadRuntime(device, dtype);
+        const runtime = await loadRuntime(device, dtype);
+        initTimings = { modelLoadMs: runtime.modelLoadMs, warmupMs: runtime.warmupMs };
+        return runtime.model;
       } catch (err) {
         if (device !== "webgpu") throw err;
         console.warn("[Awaaz] WebGPU model loading failed; falling back to WASM.", err);
         device = "wasm";
         dtype = "q8";
-        return loadRuntime(device, dtype);
+        const runtime = await loadRuntime(device, dtype);
+        initTimings = { modelLoadMs: runtime.modelLoadMs, warmupMs: runtime.warmupMs };
+        return runtime.model;
       }
     })();
   }
@@ -72,7 +87,7 @@ self.onmessage = async (e) => {
   if (msg.type === "init") {
     try {
       await init();
-      self.postMessage({ type: "ready", device });
+      self.postMessage({ type: "ready", device, ...initTimings });
     } catch (err) {
       loading = null;
       self.postMessage({ type: "error", message: String(err && err.message ? err.message : err) });
@@ -81,16 +96,20 @@ self.onmessage = async (e) => {
   }
 
   if (msg.type === "generate") {
+    let generationStartedAt = 0;
     try {
       const model = await init();
+      generationStartedAt = performance.now();
       const result = await model.generate(msg.text, { voice: msg.voice, speed: msg.speed });
+      const generationMs = performance.now() - generationStartedAt;
       const audio = result.audio; // Float32Array
       self.postMessage(
-        { type: "audio", id: msg.id, audio, sampleRate: result.sampling_rate },
+        { type: "audio", id: msg.id, audio, sampleRate: result.sampling_rate, generationMs },
         [audio.buffer],
       );
     } catch (err) {
-      self.postMessage({ type: "gen-error", id: msg.id, message: String(err && err.message ? err.message : err) });
+      const generationMs = generationStartedAt ? performance.now() - generationStartedAt : 0;
+      self.postMessage({ type: "gen-error", id: msg.id, message: String(err && err.message ? err.message : err), generationMs });
     }
   }
 };

@@ -2,28 +2,46 @@
 // in the background, so there is no waiting between sentences.
 
 import { speakable } from "./text";
+import { audioDurationSeconds, progressPercent, realTimeFactor } from "./tts-metrics.mjs";
 
 export type EngineKind = "kokoro" | "browser";
 export type ModelStatus = "idle" | "loading" | "ready" | "error";
 export type ModelDevice = "webgpu" | "wasm";
+export type ModelPhase = "loading" | "warmup";
+
+export type TtsMetric =
+  | { event: "model-init-start" }
+  | { event: "model-progress"; loaded: number; total: number; percent: number }
+  | { event: "model-ready"; device: ModelDevice; startupMs: number; modelLoadMs: number; warmupMs: number }
+  | { event: "play-requested" }
+  | { event: "generation-start"; index: number; textLength: number; cachedChunks: number; bufferedAudioSeconds: number }
+  | { event: "generation-complete"; index: number; textLength: number; requestMs: number; generationMs: number; audioSeconds: number; rtf: number | null; cachedChunks: number; bufferedAudioSeconds: number }
+  | { event: "generation-error"; index: number; requestMs: number; generationMs: number }
+  | { event: "first-audio-start"; index: number; timeToFirstAudioMs: number }
+  | { event: "buffering-start"; index: number; interruptions: number; cachedChunks: number; bufferedAudioSeconds: number }
+  | { event: "buffering-end"; index: number; waitedMs: number }
+  | { event: "playback-gap"; index: number; gapMs: number; interruptions: number }
+  | { event: "playback-start"; index: number; audioSeconds: number; cachedChunks: number; bufferedAudioSeconds: number };
 
 export type PlayerEvents = {
   onIndex: (index: number) => void;
   onPlaying: (playing: boolean) => void;
   onBuffering: (buffering: boolean) => void;
-  onModel: (status: ModelStatus, progress: number, error?: string, device?: ModelDevice) => void;
+  onModel: (status: ModelStatus, progress: number, error?: string, device?: ModelDevice, phase?: ModelPhase) => void;
   onFinished: () => void;
   onChunkError: (message: string) => void;
+  onMetric?: (metric: TtsMetric) => void;
 };
 
 const PREFETCH = 4; // how many chunks ahead to prepare
 
 type WorkerReply =
   | { type: "progress"; loaded: number; total: number }
-  | { type: "ready"; device: ModelDevice }
+  | { type: "phase"; phase: ModelPhase }
+  | { type: "ready"; device: ModelDevice; modelLoadMs: number; warmupMs: number }
   | { type: "error"; message: string }
-  | { type: "audio"; id: number; audio: Float32Array; sampleRate: number }
-  | { type: "gen-error"; id: number; message: string };
+  | { type: "audio"; id: number; audio: Float32Array; sampleRate: number; generationMs: number }
+  | { type: "gen-error"; id: number; message: string; generationMs: number };
 
 export class Player {
   private texts: string[] = [];
@@ -40,12 +58,18 @@ export class Player {
   private modelStatus: ModelStatus = "idle";
   private ctx: AudioContext | null = null;
   private cache = new Map<number, AudioBuffer>();
-  private inflight: { reqId: number; index: number; epoch: number } | null = null;
+  private inflight: { reqId: number; index: number; epoch: number; startedAt: number; textLength: number } | null = null;
   private failed = new Set<number>();
   private epoch = 0;
   private reqCounter = 0;
   private source: AudioBufferSourceNode | null = null;
   private waitingFor: number | null = null;
+  private modelStartedAt = 0;
+  private playbackRequestedAt: number | null = null;
+  private bufferingStartedAt: number | null = null;
+  private lastChunkEndedAt: number | null = null;
+  private interruptions = 0;
+  private hasStartedAudio = false;
 
   // browser state
   private utterance: SpeechSynthesisUtterance | null = null;
@@ -56,6 +80,8 @@ export class Player {
 
   loadModel() {
     if (this.worker || typeof window === "undefined") return;
+    this.modelStartedAt = performance.now();
+    this.metric({ event: "model-init-start" });
     this.modelStatus = "loading";
     this.ev.onModel("loading", 0);
     try {
@@ -109,9 +135,12 @@ export class Player {
     if (!this.texts.length) return;
     this.setPlaying(true);
     if (this.engine === "kokoro") {
+      const requestedAt = performance.now();
       this.ensureContext();
       if (this.ctx!.state === "suspended") await this.ctx!.resume();
       if (this.source) return; // was paused mid-chunk; context resume continues it
+      this.playbackRequestedAt = requestedAt;
+      this.metric({ event: "play-requested" });
       if (this.modelStatus === "idle") this.loadModel();
     }
     this.playChunk(this.index);
@@ -222,7 +251,24 @@ export class Player {
     }
     this.cancelUtterance();
     this.waitingFor = null;
+    this.bufferingStartedAt = null;
+    this.playbackRequestedAt = null;
+    this.lastChunkEndedAt = null;
+    this.interruptions = 0;
+    this.hasStartedAudio = false;
     this.ev.onBuffering(false);
+  }
+
+  private metric(metric: TtsMetric) {
+    this.ev.onMetric?.(metric);
+  }
+
+  private bufferSnapshot() {
+    const buffers = [...this.cache.entries()].filter(([index]) => index >= this.index);
+    return {
+      cachedChunks: buffers.length,
+      bufferedAudioSeconds: buffers.reduce((seconds, [, buffer]) => seconds + buffer.duration, 0),
+    };
   }
 
   private cancelUtterance() {
@@ -263,10 +309,19 @@ export class Player {
     }
     const buffer = this.cache.get(i);
     if (!buffer || !this.ctx) {
+      if (this.playing && this.waitingFor !== i) {
+        this.bufferingStartedAt = performance.now();
+        if (this.hasStartedAudio) this.interruptions++;
+        this.metric({ event: "buffering-start", index: i, interruptions: this.interruptions, ...this.bufferSnapshot() });
+      }
       this.waitingFor = i;
       this.ev.onBuffering(true);
       this.pump();
       return;
+    }
+    if (this.waitingFor === i && this.bufferingStartedAt !== null) {
+      this.metric({ event: "buffering-end", index: i, waitedMs: performance.now() - this.bufferingStartedAt });
+      this.bufferingStartedAt = null;
     }
     this.waitingFor = null;
     this.ev.onBuffering(false);
@@ -276,11 +331,23 @@ export class Player {
     src.onended = () => {
       if (this.source !== src) return;
       this.source = null;
+      this.lastChunkEndedAt = performance.now();
       src.disconnect();
       this.advance();
     };
     this.source = src;
     src.start();
+    this.hasStartedAudio = true;
+    const startedAt = performance.now();
+    if (this.playbackRequestedAt !== null) {
+      this.metric({ event: "first-audio-start", index: i, timeToFirstAudioMs: startedAt - this.playbackRequestedAt });
+      this.playbackRequestedAt = null;
+    }
+    if (this.lastChunkEndedAt !== null) {
+      const gapMs = Math.max(0, startedAt - this.lastChunkEndedAt);
+      this.metric({ event: "playback-gap", index: i, gapMs, interruptions: this.interruptions });
+    }
+    this.metric({ event: "playback-start", index: i, audioSeconds: buffer.duration, ...this.bufferSnapshot() });
     this.prune();
     this.pump();
   }
@@ -298,7 +365,9 @@ export class Player {
         continue;
       }
       const reqId = ++this.reqCounter;
-      this.inflight = { reqId, index: i, epoch: this.epoch };
+      const startedAt = performance.now();
+      this.inflight = { reqId, index: i, epoch: this.epoch, startedAt, textLength: text.length };
+      this.metric({ event: "generation-start", index: i, textLength: text.length, ...this.bufferSnapshot() });
       this.worker.postMessage({ type: "generate", id: reqId, text, voice: this.voice, speed: this.speed });
       return;
     }
@@ -313,12 +382,23 @@ export class Player {
   private onWorker(msg: WorkerReply) {
     switch (msg.type) {
       case "progress": {
-        const pct = msg.total > 0 ? Math.min(99, Math.round((msg.loaded / msg.total) * 100)) : 0;
+        const pct = Math.min(99, progressPercent(msg.loaded, msg.total) ?? 0);
+        this.metric({ event: "model-progress", loaded: msg.loaded, total: msg.total, percent: pct });
         this.ev.onModel("loading", pct);
         return;
       }
+      case "phase":
+        this.ev.onModel("loading", msg.phase === "warmup" ? 100 : 0, undefined, undefined, msg.phase);
+        return;
       case "ready":
         this.modelStatus = "ready";
+        this.metric({
+          event: "model-ready",
+          device: msg.device,
+          startupMs: this.modelStartedAt ? performance.now() - this.modelStartedAt : 0,
+          modelLoadMs: msg.modelLoadMs,
+          warmupMs: msg.warmupMs,
+        });
         this.ev.onModel("ready", 100, undefined, msg.device);
         this.pump();
         return;
@@ -336,8 +416,28 @@ export class Player {
             const buf = this.ctx!.createBuffer(1, msg.audio.length, msg.sampleRate);
             buf.copyToChannel(new Float32Array(msg.audio), 0);
             this.cache.set(req.index, buf);
+            const audioSeconds = audioDurationSeconds(msg.audio.length, msg.sampleRate);
+            const requestMs = performance.now() - req.startedAt;
+            const { cachedChunks, bufferedAudioSeconds } = this.bufferSnapshot();
+            this.metric({
+              event: "generation-complete",
+              index: req.index,
+              textLength: req.textLength,
+              requestMs,
+              generationMs: msg.generationMs,
+              audioSeconds,
+              rtf: realTimeFactor(msg.generationMs, audioSeconds),
+              cachedChunks,
+              bufferedAudioSeconds,
+            });
           } else {
             this.failed.add(req.index);
+            this.metric({
+              event: "generation-error",
+              index: req.index,
+              requestMs: performance.now() - req.startedAt,
+              generationMs: msg.generationMs,
+            });
           }
           if (this.playing && this.waitingFor === req.index) this.playKokoro(req.index);
         }

@@ -11,9 +11,11 @@
   "description": "Awaaz — free text-to-speech reader in your browser. A Coding Moves product.",
   "scripts": {
     "postinstall": "node scripts/copy-vendor.mjs",
+    "prebuild": "node scripts/copy-vendor.mjs",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "test": "node --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint ."
   },

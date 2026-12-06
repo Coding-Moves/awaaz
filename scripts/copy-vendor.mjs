@@ -9,6 +9,7 @@ mkdirSync(out, { recursive: true });
 const files = [
   ["node_modules/kokoro-js/dist/kokoro.web.js", "kokoro.web.js"],
   ["node_modules/pdfjs-dist/build/pdf.worker.min.mjs", "pdf.worker.min.mjs"],
+  ["lib/tts-metrics.mjs", "tts-metrics.mjs"],
 ];
 for (const [from, to] of files) copyFileSync(join(root, from), join(out, to));
 
