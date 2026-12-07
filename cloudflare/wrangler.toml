@@ -1,0 +1,22 @@
+name = "awaaz-cloud-tts"
+main = "worker.mjs"
+compatibility_date = "2026-12-07"
+
+[vars]
+ALLOWED_ORIGINS = "https://awaaz.codingmoves.com,http://localhost:3000"
+
+[[durable_objects.bindings]]
+name = "MONTHLY_USAGE"
+class_name = "MonthlyUsage"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MonthlyUsage"]
+
+[[ratelimits]]
+name = "SPEECH_RATE_LIMITER"
+namespace_id = "84290716"
+
+[ratelimits.simple]
+limit = 30
+period = 60

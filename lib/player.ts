@@ -4,7 +4,7 @@
 import { speakable } from "./text";
 import { audioDurationSeconds, progressPercent, realTimeFactor } from "./tts-metrics.mjs";
 
-export type EngineKind = "kokoro" | "browser";
+export type EngineKind = "kokoro" | "browser" | "cloud";
 export type ModelStatus = "idle" | "loading" | "ready" | "error";
 export type ModelDevice = "webgpu" | "wasm";
 export type ModelPhase = "loading" | "warmup";
@@ -51,6 +51,7 @@ export class Player {
 
   engine: EngineKind = "kokoro";
   voice = "af_heart";
+  cloudVoice = "en-US-Wavenet-F";
   browserVoice = "";
   speed = 1;
 
@@ -59,7 +60,7 @@ export class Player {
   private modelStatus: ModelStatus = "idle";
   private ctx: AudioContext | null = null;
   private cache = new Map<number, AudioBuffer>();
-  private inflight: { reqId: number; index: number; epoch: number; startedAt: number; textLength: number } | null = null;
+  private inflight: { reqId: number; index: number; epoch: number; startedAt: number; textLength: number; abortController?: AbortController } | null = null;
   private failed = new Set<number>();
   private epoch = 0;
   private reqCounter = 0;
@@ -71,11 +72,12 @@ export class Player {
   private lastChunkEndedAt: number | null = null;
   private interruptions = 0;
   private hasStartedAudio = false;
+  private prefetchAhead = PREFETCH;
 
   // browser state
   private utterance: SpeechSynthesisUtterance | null = null;
 
-  constructor(private ev: PlayerEvents) {}
+  constructor(private ev: PlayerEvents, private cloudEndpoint = "") {}
 
   /* ---------- setup ---------- */
 
@@ -104,22 +106,47 @@ export class Player {
     this.modelStatus = "error";
     this.worker?.terminate();
     this.worker = null;
+    this.inflight = null;
+    this.waitingFor = null;
+    this.bufferingStartedAt = null;
+    this.ev.onBuffering(false);
     this.ev.onModel("error", 0, message);
   }
 
   retryModel() {
     this.worker?.terminate();
     this.worker = null;
+    this.inflight = null;
+    this.waitingFor = null;
+    this.bufferingStartedAt = null;
     this.loadModel();
   }
 
   setTexts(texts: string[], startAt = 0) {
+    const nextIndex = Math.min(Math.max(0, startAt), Math.max(0, texts.length - 1));
+    const unchanged = this.hasSameTexts(texts) && nextIndex === this.index;
     this.stopOutput();
     this.texts = texts;
-    this.clearCache();
-    this.index = Math.min(Math.max(0, startAt), Math.max(0, texts.length - 1));
+    if (!unchanged) this.clearCache();
+    this.index = nextIndex;
+    this.prefetchAhead = PREFETCH;
     this.setPlaying(false);
     this.ev.onIndex(this.index);
+    // Start the first sentence while the reader is opening, not after Play.
+    // pump() is a no-op until a worker exists and safely waits behind old work.
+    this.pump();
+  }
+
+  prefetchTexts(texts: string[]) {
+    if (!texts.length || this.engine !== "kokoro" || this.playing) return;
+    if (!this.hasSameTexts(texts)) {
+      this.texts = texts;
+      this.clearCache();
+    }
+    this.index = 0;
+    this.prefetchAhead = 0;
+    this.ev.onIndex(0);
+    this.pump();
   }
 
   get current() {
@@ -135,21 +162,21 @@ export class Player {
   async play() {
     if (!this.texts.length) return;
     this.setPlaying(true);
-    if (this.engine === "kokoro") {
+    if (this.engine !== "browser") {
       const requestedAt = performance.now();
       this.ensureContext();
       if (this.ctx!.state === "suspended") await this.ctx!.resume();
       if (this.source) return; // was paused mid-chunk; context resume continues it
       this.playbackRequestedAt = requestedAt;
       this.metric({ event: "play-requested" });
-      if (this.modelStatus === "idle") this.loadModel();
+      if (this.engine === "kokoro" && this.modelStatus === "idle") this.loadModel();
     }
     this.playChunk(this.index);
   }
 
   pause() {
     this.setPlaying(false);
-    if (this.engine === "kokoro") {
+    if (this.engine !== "browser") {
       void this.ctx?.suspend();
     } else {
       // Browser pause/resume is unreliable; restart the current sentence on resume instead.
@@ -181,7 +208,7 @@ export class Player {
     this.index = i;
     this.ev.onIndex(i);
     if (this.playing) this.playChunk(i);
-    else if (this.engine === "kokoro") this.pump();
+    else if (this.engine !== "browser") this.pump();
   }
 
   next() {
@@ -203,6 +230,12 @@ export class Player {
     if (this.engine === "browser") this.settingsChanged();
   }
 
+  setCloudVoice(name: string) {
+    if (name === this.cloudVoice) return;
+    this.cloudVoice = name;
+    if (this.engine === "cloud") this.settingsChanged();
+  }
+
   setSpeed(speed: number) {
     if (speed === this.speed) return;
     this.speed = speed;
@@ -211,8 +244,17 @@ export class Player {
 
   setEngine(engine: EngineKind) {
     if (engine === this.engine) return;
+    if (engine === "cloud" && !this.cloudEndpoint) return;
     const wasPlaying = this.playing;
     this.stopOutput();
+    if (engine !== "kokoro" && this.worker) {
+      // A cloud/browser session should not keep downloading or running the local model.
+      this.worker.terminate();
+      this.worker = null;
+      this.inflight = null;
+      this.modelStatus = "idle";
+      this.ev.onModel("idle", 0);
+    }
     this.engine = engine;
     this.clearCache();
     if (engine === "kokoro" && this.modelStatus === "idle") this.loadModel();
@@ -234,6 +276,10 @@ export class Player {
     this.ev.onPlaying(p);
   }
 
+  private hasSameTexts(texts: string[]) {
+    return this.texts.length === texts.length && this.texts.every((text, index) => text === texts[index]);
+  }
+
   private settingsChanged() {
     // Generated audio no longer matches the new voice/speed: regenerate from the current sentence.
     this.clearCache();
@@ -242,7 +288,7 @@ export class Player {
       this.playChunk(this.index);
     } else {
       this.stopOutput();
-      if (this.engine === "kokoro") this.pump();
+      if (this.engine !== "browser") this.pump();
     }
   }
 
@@ -250,10 +296,13 @@ export class Player {
     this.epoch++;
     this.cache.clear();
     this.failed.clear();
-    this.inflight = null;
+    this.abortCloudRequest();
+    // A Worker inference can't be canceled. Keep tracking it so pump() waits
+    // for its stale result before sending a request for the new text/settings.
   }
 
   private stopOutput() {
+    this.abortCloudRequest();
     if (this.source) {
       const s = this.source;
       this.source = null; // set first so onended is ignored
@@ -292,6 +341,12 @@ export class Player {
     if (!this.ctx) this.ctx = new AudioContext();
   }
 
+  private abortCloudRequest() {
+    if (!this.inflight?.abortController) return;
+    this.inflight.abortController.abort();
+    this.inflight = null;
+  }
+
   private playChunk(i: number) {
     if (i >= this.texts.length) {
       this.setPlaying(false);
@@ -301,7 +356,7 @@ export class Player {
     this.index = i;
     this.ev.onIndex(i);
     if (this.engine === "browser") this.speakBrowser(i);
-    else this.playKokoro(i);
+    else this.playBuffered(i);
   }
 
   private advance() {
@@ -311,7 +366,7 @@ export class Player {
 
   /* kokoro */
 
-  private playKokoro(i: number) {
+  private playBuffered(i: number) {
     if (this.failed.has(i)) {
       // Skip a sentence the model couldn't read rather than getting stuck.
       this.ev.onChunkError(`Skipped a sentence the voice couldn't read.`);
@@ -363,12 +418,14 @@ export class Player {
     this.pump();
   }
 
-  /** Ask the worker for the next missing chunk (one request at a time keeps seeks responsive). */
+  /** Ask the active synthesis engine for the next missing chunk. */
   private pump() {
-    if (this.engine !== "kokoro" || !this.worker || this.modelStatus === "error") return;
+    if (this.engine === "browser") return;
+    if (this.engine === "cloud" && (!this.cloudEndpoint || !this.playing)) return;
+    if (this.engine === "kokoro" && (!this.worker || this.modelStatus === "error")) return;
     if (this.inflight) return;
     const start = this.waitingFor ?? this.index;
-    for (let i = start; i < Math.min(this.texts.length, this.index + 1 + PREFETCH); i++) {
+    for (let i = start; i < Math.min(this.texts.length, this.index + 1 + this.prefetchAhead); i++) {
       if (this.cache.has(i) || this.failed.has(i)) continue;
       const text = speakable(this.texts[i]);
       if (!text) {
@@ -377,10 +434,85 @@ export class Player {
       }
       const reqId = ++this.reqCounter;
       const startedAt = performance.now();
-      this.inflight = { reqId, index: i, epoch: this.epoch, startedAt, textLength: text.length };
+      const request = { reqId, index: i, epoch: this.epoch, startedAt, textLength: text.length };
+      this.inflight = request;
       this.metric({ event: "generation-start", index: i, textLength: text.length, ...this.bufferSnapshot() });
-      this.worker.postMessage({ type: "generate", id: reqId, text, voice: this.voice, speed: this.speed });
+      if (this.engine === "cloud") void this.generateCloud(request, text);
+      else this.worker!.postMessage({ type: "generate", id: reqId, text, voice: this.voice, speed: this.speed });
       return;
+    }
+  }
+
+  private async generateCloud(
+    request: { reqId: number; index: number; epoch: number; startedAt: number; textLength: number },
+    text: string,
+  ) {
+    const abortController = new AbortController();
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      abortController.abort();
+    }, 35_000);
+    this.inflight = { ...request, abortController };
+    try {
+      const response = await fetch(this.cloudEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, voice: this.cloudVoice, speed: this.speed }),
+        signal: abortController.signal,
+      });
+      if (!response.ok) {
+        let message = "Cloud voice couldn't prepare this sentence. Please retry or choose another engine.";
+        try {
+          const body = await response.json();
+          if (typeof body.error === "string") message = body.error;
+        } catch {
+          /* Keep the user-facing fallback message. */
+        }
+        throw new Error(message);
+      }
+
+      const encodedAudio = await response.arrayBuffer();
+      this.ensureContext();
+      const buffer = await this.ctx!.decodeAudioData(encodedAudio.slice(0));
+      if (timedOut) throw new Error("Cloud voice timed out");
+      if (this.inflight?.reqId !== request.reqId) return;
+      this.inflight = null;
+      if (request.epoch === this.epoch) {
+        this.cache.set(request.index, buffer);
+        const generationMs = performance.now() - request.startedAt;
+        const { cachedChunks, bufferedAudioSeconds } = this.bufferSnapshot();
+        this.metric({
+          event: "generation-complete",
+          index: request.index,
+          textLength: request.textLength,
+          requestMs: generationMs,
+          generationMs,
+          audioSeconds: buffer.duration,
+          rtf: realTimeFactor(generationMs, buffer.duration),
+          cachedChunks,
+          bufferedAudioSeconds,
+        });
+        if (this.playing && this.waitingFor === request.index) this.playBuffered(request.index);
+      }
+      this.pump();
+    } catch (err) {
+      if (this.inflight?.reqId !== request.reqId) return;
+      this.inflight = null;
+      if (request.epoch === this.epoch && this.playing && this.waitingFor === request.index) {
+        this.setPlaying(false);
+        this.waitingFor = null;
+        this.ev.onBuffering(false);
+        this.ev.onChunkError(
+          timedOut
+            ? "Cloud voice took too long to respond. Please retry or choose another engine."
+            : err instanceof Error
+              ? err.message
+              : "Cloud voice couldn't prepare this sentence. Please retry.",
+        );
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
     }
   }
 
@@ -450,7 +582,7 @@ export class Player {
               generationMs: msg.generationMs,
             });
           }
-          if (this.playing && this.waitingFor === req.index) this.playKokoro(req.index);
+          if (this.playing && this.waitingFor === req.index) this.playBuffered(req.index);
         }
         this.pump();
         return;

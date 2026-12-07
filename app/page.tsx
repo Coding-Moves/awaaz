@@ -1,5 +1,10 @@
 import Reader from "@/components/ReaderClient";
 
+const cloudTtsEnabled = Boolean(process.env.NEXT_PUBLIC_CLOUD_TTS_URL?.trim());
+const privacyAnswer = cloudTtsEnabled
+  ? "The Natural voice runs in your browser. If you select Cloud voice and press Play, each sentence is sent to Google Cloud through Coding Moves' speech service. The cloud worker does not store sentence text. Browser voices may also use an online service from your browser or operating system."
+  : "The Natural voice runs in your browser. Browser voices may use an online service from your browser or operating system. If Cloud voice is enabled, pressing Play sends each sentence to Google Cloud through Coding Moves' speech service. The cloud worker does not store sentence text.";
+
 const structuredData = {
   "@context": "https://schema.org",
   "@graph": [
@@ -7,8 +12,9 @@ const structuredData = {
       "@type": "WebApplication",
       name: "Awaaz",
       url: "https://awaaz.codingmoves.com",
-      description:
-        "A free, private read-aloud app for listening to pasted text, PDFs, EPUBs and TXT files in your browser.",
+      description: cloudTtsEnabled
+        ? "A free read-aloud app with private on-device speech and an optional cloud voice for text, PDFs, EPUBs and TXT files."
+        : "A free, private read-aloud app for listening to pasted text, PDFs, EPUBs and TXT files in your browser.",
       applicationCategory: "ProductivityApplication",
       operatingSystem: "Any",
       browserRequirements: "Requires JavaScript and a modern browser.",
@@ -47,7 +53,7 @@ const structuredData = {
           name: "Does Awaaz upload my text?",
           acceptedAnswer: {
             "@type": "Answer",
-            text: "No. Awaaz does not upload your text or files. They are processed in your browser and your reading progress is saved on your device. If you choose a browser voice, that browser may use its own online voice service.",
+            text: privacyAnswer,
           },
         },
         {
@@ -71,8 +77,9 @@ export default function Home() {
         <p className="eyebrow">Free read-aloud for busy people</p>
         <h1 id="hero-title">Paste it. Press play.<br />Just listen.</h1>
         <p className="hero-copy">
-          Awaaz reads your books, notes and articles aloud in a natural voice — free, with no
-          sign-up, and without your text ever leaving your device.
+          {cloudTtsEnabled
+            ? "Awaaz reads your books, notes and articles aloud — free, with no sign-up. Choose on-device speech or the optional cloud voice."
+            : "Awaaz reads your books, notes and articles aloud in a natural voice — free, with no sign-up, and your text stays on your device."}
         </p>
       </section>
 
@@ -83,11 +90,12 @@ export default function Home() {
       <section className="promise" aria-label="Awaaz privacy promise">
         <div>
           <p className="eyebrow">Private by design</p>
-          <h2>Your books stay yours. Nothing is uploaded.</h2>
+          <h2>{cloudTtsEnabled ? "Choose on-device speech or cloud voice." : "Your books stay yours. Nothing is uploaded."}</h2>
         </div>
         <p>
-          The voice runs inside your browser. Your text and files are never sent to a server, and
-          there is no account to create. Your reading progress is saved only on this device.
+          {cloudTtsEnabled
+            ? "Natural voice keeps speech on your device. If you choose Cloud voice and press Play, each sentence is sent to Google Cloud for synthesis. Awaaz does not store those requests or your reading progress on a server."
+            : "The Natural voice runs inside your browser. Your text and files are not sent to Awaaz, and there is no account to create. Your reading progress is saved only on this device."}
         </p>
       </section>
 
@@ -183,7 +191,7 @@ export default function Home() {
           </details>
           <details>
             <summary>Does Awaaz upload my text?</summary>
-            <p>No. Awaaz does not upload your text or files. They are processed in your browser and your reading progress is saved on your device. If you choose a browser voice, that browser may use its own online voice service.</p>
+            <p>{privacyAnswer}</p>
           </details>
           <details>
             <summary>Does Awaaz work on phones and tablets?</summary>
