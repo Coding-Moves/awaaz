@@ -38,10 +38,16 @@ async function loadRuntime(runtimeDevice, runtimeDtype) {
     progress_callback: reportProgress,
   });
   const modelLoadMs = performance.now() - loadStartedAt;
-  self.postMessage({ type: "phase", phase: "warmup" });
-  const warmupStartedAt = performance.now();
-  await model.generate("Hi.", { voice: "af_heart" });
-  return { model, modelLoadMs, warmupMs: performance.now() - warmupStartedAt };
+  let warmupMs = 0;
+  if (runtimeDevice === "webgpu") {
+    // Warm GPU pipelines before the user's first chunk. On WASM, the first real
+    // chunk is the useful warm-up; synthesizing a separate word only delays it.
+    self.postMessage({ type: "phase", phase: "warmup" });
+    const warmupStartedAt = performance.now();
+    await model.generate("Hi.", { voice: "af_heart" });
+    warmupMs = performance.now() - warmupStartedAt;
+  }
+  return { model, modelLoadMs, warmupMs };
 }
 
 async function init() {
