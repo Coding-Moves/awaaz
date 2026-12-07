@@ -104,12 +104,19 @@ export class Player {
     this.modelStatus = "error";
     this.worker?.terminate();
     this.worker = null;
+    this.inflight = null;
+    this.waitingFor = null;
+    this.bufferingStartedAt = null;
+    this.ev.onBuffering(false);
     this.ev.onModel("error", 0, message);
   }
 
   retryModel() {
     this.worker?.terminate();
     this.worker = null;
+    this.inflight = null;
+    this.waitingFor = null;
+    this.bufferingStartedAt = null;
     this.loadModel();
   }
 
@@ -120,6 +127,9 @@ export class Player {
     this.index = Math.min(Math.max(0, startAt), Math.max(0, texts.length - 1));
     this.setPlaying(false);
     this.ev.onIndex(this.index);
+    // Start the first sentence while the reader is opening, not after Play.
+    // pump() is a no-op until a worker exists and safely waits behind old work.
+    this.pump();
   }
 
   get current() {
@@ -250,7 +260,8 @@ export class Player {
     this.epoch++;
     this.cache.clear();
     this.failed.clear();
-    this.inflight = null;
+    // A Worker inference can't be canceled. Keep tracking it so pump() waits
+    // for its stale result before sending a request for the new text/settings.
   }
 
   private stopOutput() {
