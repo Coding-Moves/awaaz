@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { extractFile } from "@/lib/extract";
-import { Player, type EngineKind, type ModelDevice, type ModelStatus } from "@/lib/player";
+import { Player, type EngineKind, type ModelDevice, type ModelPhase, type ModelStatus } from "@/lib/player";
 import { deleteBook, getBook, listBooks, saveBook, updatePosition, type SavedBook } from "@/lib/storage";
 import { guessTitle, hashText, prepareText, type Prepared } from "@/lib/text";
 
@@ -55,7 +55,7 @@ export default function Reader() {
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(false);
-  const [model, setModel] = useState<{ status: ModelStatus; progress: number; error?: string; device?: ModelDevice }>({ status: "idle", progress: 0 });
+  const [model, setModel] = useState<{ status: ModelStatus; progress: number; error?: string; device?: ModelDevice; phase?: ModelPhase }>({ status: "idle", progress: 0 });
   // This component only renders in the browser (see ReaderClient), so localStorage is safe here.
   const [initialPrefs] = useState(loadPrefs);
   const [engine, setEngineState] = useState<EngineKind>(initialPrefs.engine ?? "kokoro");
@@ -81,12 +81,13 @@ export default function Reader() {
   /* ---------- player setup ---------- */
 
   useEffect(() => {
+    const debugTts = process.env.NODE_ENV !== "production" || new URLSearchParams(window.location.search).get("debug-tts") === "1";
     const p = new Player({
       onIndex: setIndex,
       onPlaying: setPlaying,
       onBuffering: setBuffering,
-      onModel: (status, progress, err, device) => {
-        setModel({ status, progress, error: err, device });
+      onModel: (status, progress, err, device, phase) => {
+        setModel({ status, progress, error: err, device, phase });
         if (status === "error") {
           // Keep reading with the built-in browser voice instead of stopping.
           p.setEngine("browser");
@@ -96,6 +97,9 @@ export default function Reader() {
       },
       onFinished: () => setNotice("Finished reading. 🎉"),
       onChunkError: (m) => setNotice(m),
+      onMetric: (metric) => {
+        if (debugTts) console.info("[Awaaz TTS]", metric);
+      },
     });
     if (initialPrefs.voice) p.voice = initialPrefs.voice;
     if (initialPrefs.speed) p.speed = initialPrefs.speed;
@@ -263,7 +267,9 @@ export default function Reader() {
       : model.status === "ready"
         ? `Natural voice ready · ${model.device === "webgpu" ? "GPU" : "CPU"}`
         : model.status === "loading"
-          ? `Downloading voice… ${model.progress}% (first time only)`
+          ? model.phase === "warmup"
+            ? "Preparing voice…"
+            : `Downloading voice… ${model.progress}% (first time only)`
           : model.status === "error"
             ? "Natural voice unavailable"
             : "Natural voice";
@@ -405,7 +411,11 @@ export default function Reader() {
                 </button>
                 {buffering && playing && (
                   <span className="buffering">
-                    {engine === "kokoro" && model.status === "loading" ? `Preparing voice… ${model.progress}%` : "Preparing…"}
+                    {engine === "kokoro" && model.status === "loading"
+                      ? model.phase === "warmup"
+                        ? "Warming up voice…"
+                        : `Downloading voice… ${model.progress}%`
+                      : "Preparing…"}
                   </span>
                 )}
               </div>
