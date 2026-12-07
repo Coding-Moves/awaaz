@@ -22,6 +22,7 @@ const KOKORO_VOICES: { id: string; label: string }[] = [
 
 const SPEEDS = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 const CHARS_PER_SECOND = 14.5; // rough speaking rate at 1x
+const DRAFT_PREFETCH_DELAY_MS = 1200;
 
 type Book = { id: string; title: string; text: string; prepared: Prepared };
 
@@ -72,6 +73,7 @@ export default function Reader() {
   const panelRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const bookRef = useRef<Book | null>(null);
+  const preparedDraftRef = useRef<{ text: string; prepared: Prepared } | null>(null);
   const lastSaved = useRef(0);
 
   useEffect(() => {
@@ -142,10 +144,26 @@ export default function Reader() {
     if (p && p.engine === "kokoro" && p.model === "idle") p.loadModel();
   }, []);
 
+  useEffect(() => {
+    if (preparedDraftRef.current?.text !== draft) preparedDraftRef.current = null;
+    if (!draft.trim()) {
+      preparedDraftRef.current = null;
+      return;
+    }
+    if (book || extracting || engine !== "kokoro") return;
+    const text = draft;
+    const timer = window.setTimeout(() => {
+      const prepared = prepareText(text);
+      preparedDraftRef.current = { text, prepared };
+      playerRef.current?.prefetchTexts(prepared.chunks.map((chunk) => chunk.text));
+    }, DRAFT_PREFETCH_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [book, draft, engine, extracting]);
+
   /* ---------- open / save books ---------- */
 
   const openBook = useCallback(async (text: string, title?: string) => {
-    const prepared = prepareText(text);
+    const prepared = preparedDraftRef.current?.text === text ? preparedDraftRef.current.prepared : prepareText(text);
     if (!prepared.chunks.length) {
       setError("There's no readable text here yet.");
       return;

@@ -71,6 +71,7 @@ export class Player {
   private lastChunkEndedAt: number | null = null;
   private interruptions = 0;
   private hasStartedAudio = false;
+  private prefetchAhead = PREFETCH;
 
   // browser state
   private utterance: SpeechSynthesisUtterance | null = null;
@@ -121,14 +122,29 @@ export class Player {
   }
 
   setTexts(texts: string[], startAt = 0) {
+    const nextIndex = Math.min(Math.max(0, startAt), Math.max(0, texts.length - 1));
+    const unchanged = this.hasSameTexts(texts) && nextIndex === this.index;
     this.stopOutput();
     this.texts = texts;
-    this.clearCache();
-    this.index = Math.min(Math.max(0, startAt), Math.max(0, texts.length - 1));
+    if (!unchanged) this.clearCache();
+    this.index = nextIndex;
+    this.prefetchAhead = PREFETCH;
     this.setPlaying(false);
     this.ev.onIndex(this.index);
     // Start the first sentence while the reader is opening, not after Play.
     // pump() is a no-op until a worker exists and safely waits behind old work.
+    this.pump();
+  }
+
+  prefetchTexts(texts: string[]) {
+    if (!texts.length || this.engine !== "kokoro" || this.playing) return;
+    if (!this.hasSameTexts(texts)) {
+      this.texts = texts;
+      this.clearCache();
+    }
+    this.index = 0;
+    this.prefetchAhead = 0;
+    this.ev.onIndex(0);
     this.pump();
   }
 
@@ -242,6 +258,10 @@ export class Player {
   private setPlaying(p: boolean) {
     this.playing = p;
     this.ev.onPlaying(p);
+  }
+
+  private hasSameTexts(texts: string[]) {
+    return this.texts.length === texts.length && this.texts.every((text, index) => text === texts[index]);
   }
 
   private settingsChanged() {
@@ -379,7 +399,7 @@ export class Player {
     if (this.engine !== "kokoro" || !this.worker || this.modelStatus === "error") return;
     if (this.inflight) return;
     const start = this.waitingFor ?? this.index;
-    for (let i = start; i < Math.min(this.texts.length, this.index + 1 + PREFETCH); i++) {
+    for (let i = start; i < Math.min(this.texts.length, this.index + 1 + this.prefetchAhead); i++) {
       if (this.cache.has(i) || this.failed.has(i)) continue;
       const text = speakable(this.texts[i]);
       if (!text) {
