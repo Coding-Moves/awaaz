@@ -6,13 +6,17 @@ export default function Privacy() {
   return (
     <article className="legal">
       <p className="eyebrow">Privacy</p>
-      <h1>Your text stays on your device.</h1>
-      <p className="updated">Last updated: 15 November 2026</p>
+      <h1>Choose the voice that fits your privacy needs.</h1>
+      <p className="updated">Last updated: 7 December 2026</p>
 
       <h2>What Awaaz does with your text</h2>
       <p>
-        Awaaz turns text into speech inside your own browser. The text you paste and the files you
-        upload are processed on your device and are never sent to Coding Moves or any other server.
+        The Natural voice processes your text in your browser. If the optional Cloud voice appears
+        in the reader and you select it, pressing Play sends each sentence to Google Cloud through a
+        Coding Moves Cloudflare Worker for speech synthesis. Cloudflare receives the sentence to
+        forward it; Google receives it to create the audio. The cloud worker does not log or store
+        sentence text. Its usage counter stores only the current month and total character count. The cloud
+        service may be unavailable after its shared monthly allowance is used.
       </p>
 
       <h2>What is downloaded</h2>
@@ -38,6 +42,15 @@ export default function Privacy() {
         If you choose the &ldquo;Browser&rdquo; engine, speech is produced by your operating system or
         browser. Some browsers may use their own online voices; check your browser&apos;s privacy
         policy for details.
+      </p>
+
+      <h2>Cloud voice</h2>
+      <p>
+        Cloud voice is optional. Natural voice keeps synthesis on this device. When Cloud voice is
+        selected, only the sentence being prepared is sent to Google Cloud, and the resulting audio
+        is returned to your browser. The service does not store the text, but Google processes it to
+        create speech under its cloud service terms. Use Natural or Browser voice if you do not want
+        Awaaz to send text to its cloud service.
       </p>
 
       <h2>Contact</h2>

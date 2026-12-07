@@ -25,6 +25,7 @@ Try Awaaz at [awaaz.codingmoves.com](https://awaaz.codingmoves.com).
 
 - Natural Kokoro voices, with WebGPU when available.
 - Browser speech as a quick fallback.
+- Optional Google Cloud WaveNet voices that avoid local model download and CPU inference on slow devices, when configured by the deployment. Network and provider latency vary.
 - Sentence highlighting, speed controls, and saved reading position.
 - PDF, EPUB, TXT, and Markdown text extraction.
 - Private by default. Your text stays on your device.
@@ -33,7 +34,7 @@ Try Awaaz at [awaaz.codingmoves.com](https://awaaz.codingmoves.com).
 
 Kokoro runs in a Web Worker, so model work does not freeze the page. Awaaz splits text into short sentences and prefetches the next chunks while you listen. If the natural voice is not available, the Web Speech API provides a browser voice.
 
-There is no backend. Text, files, and reading position stay in IndexedDB on your device. Cross-origin isolation headers allow multi-threaded WASM where the browser supports it.
+The default engines run in the browser. Deployments can enable an optional Cloud voice backed by the Cloudflare Worker in `cloudflare/`; it sends only the current sentence to Google Cloud when the user selects that engine and presses Play. Reading progress and saved books remain in IndexedDB on the device. Cross-origin isolation headers allow multi-threaded WASM where the browser supports it.
 
 ## Quick start
 
@@ -57,6 +58,7 @@ app/                  Pages, layout, and theme styles
 components/           Reader UI
 lib/                  Text, playback, storage, and file helpers
 public/tts-worker.js  Kokoro Web Worker
+cloudflare/           Optional, quota-limited Google Cloud TTS proxy
 scripts/              Vendor copy script
 ```
 
@@ -66,7 +68,7 @@ All levels are welcome, including one-line fixes. Read [CONTRIBUTING.md](./CONTR
 
 ## Privacy
 
-Nothing is uploaded. Awaaz has no account system, analytics, or server that receives your text.
+Awaaz has no account system or analytics. Natural voice keeps synthesis on-device. If Cloud voice is enabled and selected, each sentence is sent to Google Cloud through the Cloudflare Worker for synthesis. The Worker does not store sentence text; it keeps only monthly character totals to enforce the usage cap. See the [privacy policy](https://awaaz.codingmoves.com/privacy/) and [Cloud voice setup](./docs/CLOUD_TTS_SETUP.md).
 
 ## Credits
 

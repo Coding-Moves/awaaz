@@ -21,13 +21,18 @@ const KOKORO_VOICES: { id: string; label: string }[] = [
 ];
 
 const SPEEDS = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+const CLOUD_VOICES = [
+  { id: "en-US-Wavenet-F", label: "WaveNet F — US, female" },
+  { id: "en-US-Wavenet-D", label: "WaveNet D — US, male" },
+];
 const CHARS_PER_SECOND = 14.5; // rough speaking rate at 1x
 const DRAFT_PREFETCH_DELAY_MS = 1200;
+const cloudTtsEndpoint = process.env.NEXT_PUBLIC_CLOUD_TTS_URL?.trim() ?? "";
 
 type Book = { id: string; title: string; text: string; prepared: Prepared };
 
 const PREFS_KEY = "awaaz:prefs";
-type Prefs = { voice: string; speed: number; engine: EngineKind; browserVoice: string };
+type Prefs = { voice: string; speed: number; engine: EngineKind; browserVoice: string; cloudVoice: string };
 
 function loadPrefs(): Partial<Prefs> {
   try {
@@ -59,8 +64,9 @@ export default function Reader() {
   const [model, setModel] = useState<{ status: ModelStatus; progress: number; error?: string; device?: ModelDevice; phase?: ModelPhase }>({ status: "idle", progress: 0 });
   // This component only renders in the browser (see ReaderClient), so localStorage is safe here.
   const [initialPrefs] = useState(loadPrefs);
-  const [engine, setEngineState] = useState<EngineKind>(initialPrefs.engine ?? "kokoro");
+  const [engine, setEngineState] = useState<EngineKind>(initialPrefs.engine === "cloud" && !cloudTtsEndpoint ? "kokoro" : initialPrefs.engine ?? "kokoro");
   const [voice, setVoiceState] = useState(initialPrefs.voice ?? "af_heart");
+  const [cloudVoice, setCloudVoiceState] = useState(initialPrefs.cloudVoice ?? "en-US-Wavenet-F");
   const [browserVoice, setBrowserVoiceState] = useState(initialPrefs.browserVoice ?? "");
   const [browserVoices, setBrowserVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [speed, setSpeedState] = useState(initialPrefs.speed ?? 1);
@@ -102,11 +108,12 @@ export default function Reader() {
       onMetric: (metric) => {
         if (debugTts) console.info("[Awaaz TTS]", metric);
       },
-    });
+    }, cloudTtsEndpoint);
     if (initialPrefs.voice) p.voice = initialPrefs.voice;
+    if (initialPrefs.cloudVoice) p.cloudVoice = initialPrefs.cloudVoice;
     if (initialPrefs.speed) p.speed = initialPrefs.speed;
     if (initialPrefs.browserVoice) p.browserVoice = initialPrefs.browserVoice;
-    if (initialPrefs.engine) p.engine = initialPrefs.engine;
+    if (initialPrefs.engine && (initialPrefs.engine !== "cloud" || cloudTtsEndpoint)) p.engine = initialPrefs.engine;
     playerRef.current = p;
 
     listBooks().then(setLibrary);
@@ -280,7 +287,9 @@ export default function Reader() {
   }, [book, index, speed]);
 
   const modelLabel =
-    engine === "browser"
+    engine === "cloud"
+      ? "Cloud voice selected"
+      : engine === "browser"
       ? "Browser voice"
       : model.status === "ready"
         ? `Natural voice ready · ${model.device === "webgpu" ? "GPU" : "CPU"}`
@@ -291,7 +300,7 @@ export default function Reader() {
           : model.status === "error"
             ? "Natural voice unavailable"
             : "Natural voice";
-  const dotClass = engine === "browser" ? "ready" : model.status === "ready" ? "ready" : model.status === "loading" ? "loading" : model.status === "error" ? "error" : "";
+  const dotClass = engine === "cloud" ? "" : engine === "browser" ? "ready" : model.status === "ready" ? "ready" : model.status === "loading" ? "loading" : model.status === "error" ? "error" : "";
 
   /* ---------- render ---------- */
 
@@ -453,6 +462,7 @@ export default function Reader() {
                   >
                     <option value="kokoro">Natural (AI)</option>
                     <option value="browser">Browser (instant)</option>
+                    {cloudTtsEndpoint && <option value="cloud">Cloud (sends text)</option>}
                   </select>
                 </label>
 
@@ -468,6 +478,20 @@ export default function Reader() {
                       }}
                     >
                       {KOKORO_VOICES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+                    </select>
+                  </label>
+                ) : engine === "cloud" ? (
+                  <label>
+                    Voice
+                    <select
+                      value={cloudVoice}
+                      onChange={(e) => {
+                        setCloudVoiceState(e.target.value);
+                        playerRef.current?.setCloudVoice(e.target.value);
+                        savePrefs({ cloudVoice: e.target.value });
+                      }}
+                    >
+                      {CLOUD_VOICES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
                     </select>
                   </label>
                 ) : (
@@ -508,6 +532,11 @@ export default function Reader() {
                 </label>
               </div>
             </div>
+            {engine === "cloud" && (
+              <p className="engine-note">
+                Pressing Play sends each sentence to Google Cloud through Coding Moves&apos; cloud service. The cloud worker does not store sentence text.
+              </p>
+            )}
           </div>
         </>
       )}

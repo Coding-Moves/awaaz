@@ -3,11 +3,14 @@ import Image from "next/image";
 import Link from "next/link";
 import "./globals.css";
 
+const cloudTtsEnabled = Boolean(process.env.NEXT_PUBLIC_CLOUD_TTS_URL?.trim());
+
 export const metadata: Metadata = {
   metadataBase: new URL("https://awaaz.codingmoves.com"),
   title: "Awaaz — free read-aloud | Coding Moves",
-  description:
-    "Awaaz reads your text and books aloud with a natural voice. Free, no sign-up, and your text never leaves your device. A Coding Moves product.",
+  description: cloudTtsEnabled
+    ? "Awaaz reads text and books aloud with private on-device speech and an optional cloud voice. Free, with no sign-up."
+    : "Awaaz reads your text and books aloud with a natural voice. Free, no sign-up, and your text stays on your device.",
   applicationName: "Awaaz",
   keywords: [
     "text to speech",

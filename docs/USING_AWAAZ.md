@@ -7,7 +7,7 @@ Try the public app at [awaaz.codingmoves.com](https://awaaz.codingmoves.com/) or
 ## First use
 
 1. Paste text into the reader, or choose **Upload a book** to open a supported file.
-2. Choose **Natural (AI)** for a Kokoro voice, or **Browser** for your device's built-in speech voice.
+2. Choose **Natural (AI)** for on-device Kokoro speech, or **Browser** for your device's built-in speech voice. If the deployment has enabled **Cloud**, it avoids the local model download and inference, but sends the current sentence to Google Cloud when you press Play. Cloud response time depends on your network and the provider.
 3. Select a voice and speed, then press play. The current sentence is highlighted; use the previous and next controls, or select a sentence, to change position.
 4. Return later on the same browser and device to continue from the saved position. Use **Remove** in the continue-listening area to remove a saved item.
 
@@ -34,9 +34,9 @@ A modern desktop or mobile browser with JavaScript is required. If the Natural v
 
 ## Privacy and local data
 
-Awaaz has no application backend, account system, advertising, or analytics service. Text and supported files are processed in the browser. Recent texts and reading positions are saved in IndexedDB on the device; voice and speed preferences are saved in local storage.
+Awaaz has no account system, advertising, or analytics service. Natural speech and file extraction run in the browser. Recent texts and reading positions are saved in IndexedDB on the device; voice and speed preferences are saved in local storage. Deployments may enable the optional Cloud voice, which sends each sentence to Google Cloud through the Coding Moves speech service when selected and played. The service does not log or store sentence text.
 
-The Natural model and runtime are downloaded from their public delivery services on first use. Those services can receive normal network information such as your IP address for that download, but Awaaz does not upload the text or files you read to them. To remove saved Awaaz content, remove an item from the app's continue-listening list or clear the site's browser storage.
+The Natural model and runtime are downloaded from their public delivery services on first use. Those services can receive normal network information such as your IP address for that download, but Awaaz does not upload the text or files you read to them. If you choose Cloud, Google processes text to synthesize speech; use Natural if you want text to stay on your device. To remove saved Awaaz content, remove an item from the app's continue-listening list or clear the site's browser storage.
 
 Read the public [privacy policy](https://awaaz.codingmoves.com/privacy/) for the current implementation details.
 
@@ -47,6 +47,7 @@ Read the public [privacy policy](https://awaaz.codingmoves.com/privacy/) for the
 | A PDF has no readable text | Confirm it is text-based rather than a scanned image PDF. |
 | An EPUB cannot open | Check that it is a standard EPUB file and download a fresh copy if the package is damaged. |
 | Natural voice is still downloading or fails | Wait for the first model download to finish, then use the Browser engine if your device cannot run the Natural engine. |
+| Cloud voice is unavailable or reaches its allowance | Switch to Natural or Browser, or try Cloud voice after its shared monthly allowance resets. |
 | A preferred voice is not listed | Choose another available voice or install/configure a compatible system voice. |
 | A saved book is no longer needed | Remove it from the continue-listening list, or clear Awaaz site data in browser settings. |
 

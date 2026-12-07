@@ -271,6 +271,7 @@ footer div { display: flex; gap: 1.1rem; }
   padding: .4rem .55rem;
   text-transform: none;
 }
+.engine-note { color: var(--muted); font-size: .8rem; line-height: 1.45; margin: .75rem 0 0; }
 
 .buffering { color: var(--muted); font-size: .8rem; margin-left: .35rem; }
 
