@@ -20,6 +20,7 @@ export type TtsMetric =
   | { event: "first-audio-start"; index: number; timeToFirstAudioMs: number }
   | { event: "buffering-start"; index: number; interruptions: number; cachedChunks: number; bufferedAudioSeconds: number }
   | { event: "buffering-end"; index: number; waitedMs: number }
+  | { event: "buffering-paused"; index: number; waitedMs: number }
   | { event: "playback-gap"; index: number; gapMs: number; interruptions: number }
   | { event: "playback-start"; index: number; audioSeconds: number; cachedChunks: number; bufferedAudioSeconds: number };
 
@@ -153,6 +154,16 @@ export class Player {
     } else {
       // Browser pause/resume is unreliable; restart the current sentence on resume instead.
       this.cancelUtterance();
+    }
+    if (this.bufferingStartedAt !== null) {
+      if (this.waitingFor !== null) {
+        this.metric({
+          event: "buffering-paused",
+          index: this.waitingFor,
+          waitedMs: performance.now() - this.bufferingStartedAt,
+        });
+      }
+      this.bufferingStartedAt = null;
     }
     this.ev.onBuffering(false);
     this.waitingFor = null;
